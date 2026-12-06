@@ -72,6 +72,8 @@ mod toasts;
 mod tooltip_placement;
 mod translations;
 mod version_order;
+#[cfg(feature = "audio")]
+mod voice;
 mod web_scripts;
 mod wire_edit_children;
 mod wire_mentions;
