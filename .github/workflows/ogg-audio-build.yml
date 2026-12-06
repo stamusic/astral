@@ -1,0 +1,115 @@
+name: Build astral with native OGG audio
+
+# Builds the iOS tweak from this branch without astral's private CI image,
+# then (optionally) swaps the new astral.dylib and astral.bundle into an
+# astral IPA you already have, so you can sign and install it yourself.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ipa_url:
+        description: >-
+          Optional: a direct download link to the astral IPA you use now. Its
+          astral.dylib is replaced with this build's. Leave empty to only build
+          the tweak.
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  ASTRAL_RUST_PROFILE: release
+
+jobs:
+  build:
+    name: Build the iOS tweak
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          submodules: true
+          persist-credentials: false
+
+      - uses: jdx/mr-boxington-action@00e19edad7cad5629639829cac4076ef979148eb
+        with:
+          version: "1.31.0"
+          backend: local
+
+      - uses: ./.github/actions/ios-linux-tools
+
+      - name: Add Rust's iOS target
+        run: rustup target add aarch64-apple-ios
+
+      - name: Build the astral CLI
+        run: |
+          mbx build --quiet -p astral-tools
+          echo "$GITHUB_WORKSPACE/target/debug" >> "$GITHUB_PATH"
+
+      - name: Prepare the iOS SDK and toolchain
+        run: |
+          astral prepare-ios --directory "$RUNNER_TEMP/ios-toolchain"
+          echo "IOS_TOOLCHAIN=$RUNNER_TEMP/ios-toolchain" >> "$GITHUB_ENV"
+
+      - name: Test the OGG converter
+        run: cargo test -q -p astral-core --test core ogg_audio
+
+      - name: Build the tweak
+        run: astral build-deb
+
+      - name: Take astral.dylib out of the package
+        run: |
+          set -euo pipefail
+          deb=$(find packages/ios/packages -name '*_iphoneos-arm64.deb' | head -1)
+          mkdir -p "$RUNNER_TEMP/deb"
+          dpkg-deb -x "$deb" "$RUNNER_TEMP/deb"
+          dylib=$(find "$RUNNER_TEMP/deb" -name astral.dylib | head -1)
+          cp "$dylib" astral.dylib
+          # The package's usr/lib/astral is the IPA's Discord.app/astral.bundle.
+          resources=$(find "$RUNNER_TEMP/deb" -type d -path '*/usr/lib/astral' | head -1)
+          cp -R "$resources" astral.bundle
+          cp "$deb" .
+          ls -la astral.dylib ./*.deb astral.bundle
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: astral-ogg-tweak
+          path: |
+            astral.dylib
+            astral.bundle
+            *.deb
+          retention-days: 14
+
+      - name: Swap the new astral.dylib into your IPA
+        if: inputs.ipa_url != ''
+        env:
+          IPA_URL: ${{ inputs.ipa_url }}
+        run: |
+          set -euo pipefail
+          curl --fail --location --silent --show-error --output "$RUNNER_TEMP/in.ipa" "$IPA_URL"
+          inside=$(unzip -Z1 "$RUNNER_TEMP/in.ipa" | grep '/astral\.dylib$' | head -1 || true)
+          if [ -z "$inside" ]; then
+            echo "::error::That IPA has no astral.dylib. Give the link to an astral IPA, not plain Discord."
+            exit 1
+          fi
+          echo "Replacing $inside"
+          cp "$RUNNER_TEMP/in.ipa" astral-ogg.ipa
+          app=$(dirname "$(dirname "$inside")")
+          zip -q -d astral-ogg.ipa "$app/astral.bundle/*" || true
+          staging="$RUNNER_TEMP/swap"
+          mkdir -p "$staging/$(dirname "$inside")"
+          cp astral.dylib "$staging/$inside"
+          cp -R astral.bundle "$staging/$app/astral.bundle"
+          (cd "$staging" && zip -qr "$GITHUB_WORKSPACE/astral-ogg.ipa" "$inside" "$app/astral.bundle")
+          ls -la astral-ogg.ipa
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.ipa_url != ''
+        with:
+          name: astral-ogg-ipa
+          path: astral-ogg.ipa
+          retention-days: 14
