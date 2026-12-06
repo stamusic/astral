@@ -1401,6 +1401,30 @@ unsafe fn cancel_request(
     unsafe { push_flag(state, true) }
 }
 
+/// Audio files `astral.files.pick_voice` offers.
+const VOICE_EXTENSIONS: [&str; 16] = [
+    "mp3", "m4a", "aac", "mp4", "wav", "aif", "aiff", "caf", "flac", "ogg", "oga", "opus", "webm", "mka", "mkv", "alac",
+];
+
+/// `astral.files.pick_voice(callback)`: picks an audio file and converts it to
+/// a Discord voice message (mono Ogg Opus) before the callback sees it.
+pub unsafe fn pick_voice(state: *mut LuaState) -> Outcome {
+    let plugin = me(state);
+    unsafe { require_permission(state, Capability::FilesRead) }?;
+    unsafe { check_type(state, 1, lua::TFUNCTION) }?;
+    if !host::platform_has("pickFile") {
+        return Err("astral.files.pick_voice: file selection is unavailable on this build".into());
+    }
+    let request = start_request(|plugin| &mut plugin.file_picks, plugin, state, 1);
+    crate::app::mark_voice_pick(request);
+    if !host::platform_flag("pickFile", &json!([request, VOICE_EXTENSIONS])) {
+        abandon_request(|plugin| &mut plugin.file_picks, me(state), state, request);
+        return Err("astral.files.pick_voice: could not open the file picker".into());
+    }
+    unsafe { lua::lua_pushinteger(state, request as i64) };
+    Ok(1)
+}
+
 pub unsafe fn cancel_file_pick(state: *mut LuaState) -> Outcome {
     unsafe { cancel_request(state, Capability::FilesRead, |plugin| &mut plugin.file_picks, "cancelFilePick") }
 }

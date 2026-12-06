@@ -163,6 +163,7 @@ entries! {
     message_action => ui::message_action,
     menu_action => ui::menu_action,
     pick_file => ui::pick_file,
+    pick_voice => ui::pick_voice,
     cancel_file_pick => ui::cancel_file_pick,
     subscribe => ui::subscribe_event,
     unsubscribe => ui::unsubscribe_event,
@@ -385,6 +386,7 @@ pub(crate) fn install_api(plugin: *mut Plugin) {
             "files",
             &[
                 ("pick", pick_file),
+                ("pick_voice", pick_voice),
                 ("cancel", cancel_file_pick),
                 ("write", api::astral_lua_files_write),
                 ("read", api::astral_lua_files_read),

@@ -614,7 +614,50 @@ pub fn read_picked_file(file: impl std::io::Read) -> Result<Vec<u8>, &'static st
     Ok(contents)
 }
 
+/// Picks opened by `astral.files.pick_voice`: the file is converted to a voice
+/// message before the plugin sees it, so it may be far larger than 1 MiB.
+static VOICE_PICKS: std::sync::Mutex<std::collections::BTreeSet<u64>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+pub fn mark_voice_pick(request: u64) {
+    VOICE_PICKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(request);
+}
+
+fn take_voice_pick(request: u64) -> bool {
+    VOICE_PICKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&request)
+}
+
+/// Converts a picked file into a voice message off the calling thread.
+fn convert_voice_pick(request: u64, name: String, contents: Vec<u8>) {
+    crate::support::executor::spawn(move || {
+        let extension = name.rsplit_once('.').map(|(_, extension)| extension.to_ascii_lowercase());
+        let result = crate::render::voice::to_voice_message(&contents, extension.as_deref());
+        lua_host::complete_voice_pick(request, &result);
+    });
+}
+
+fn complete_voice_pick_from(request: u64, name: &str, file: impl std::io::Read) {
+    let limit = crate::render::voice::MAX_INPUT_BYTES;
+    let mut contents = Vec::new();
+    if std::io::Read::read_to_end(&mut std::io::Read::take(file, limit as u64 + 1), &mut contents).is_err() {
+        lua_host::complete_voice_pick(request, &Err(FILE_UNREADABLE.to_owned()));
+    } else if contents.len() > limit {
+        lua_host::complete_voice_pick(request, &Err(format!("the file is larger than {} MB", limit >> 20)));
+    } else {
+        convert_voice_pick(request, name.to_owned(), contents);
+    }
+}
+
 pub fn complete_file_pick_from(request: u64, name: &str, file: impl std::io::Read) {
+    if take_voice_pick(request) {
+        complete_voice_pick_from(request, name, file);
+        return;
+    }
     match read_picked_file(file) {
         Ok(contents) => complete_file_pick(request, Some(name.as_bytes()), Some(&contents), None),
         Err(reason) => complete_file_pick(request, None, None, Some(reason)),
@@ -629,9 +672,20 @@ pub fn complete_file_pick_at(request: u64, name: &str, path: &str) {
 }
 
 pub fn complete_file_pick(request: u64, name: Option<&[u8]>, data: Option<&[u8]>, error: Option<&str>) {
-    if request != 0 {
-        lua_host::complete_file_pick(request, name, data, error);
+    if request == 0 {
+        return;
     }
+    if take_voice_pick(request) {
+        match data {
+            Some(data) => {
+                let name = String::from_utf8_lossy(name.unwrap_or_default()).into_owned();
+                complete_voice_pick_from(request, &name, data);
+            }
+            None => lua_host::complete_voice_pick(request, &Err(error.unwrap_or("cancelled").to_owned())),
+        }
+        return;
+    }
+    lua_host::complete_file_pick(request, name, data, error);
 }
 
 pub fn complete_text_edit(request: u64, value: Option<String>) {

@@ -27,3 +27,8 @@ pub mod svg;
 pub mod svg;
 pub mod swatch;
 pub mod tooltip;
+#[cfg(feature = "audio")]
+pub mod voice;
+#[cfg(not(feature = "audio"))]
+#[path = "voice_off.rs"]
+pub mod voice;

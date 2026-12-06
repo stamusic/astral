@@ -1281,6 +1281,10 @@ function astral.ui.screen() end
 astral.files = {}
 function astral.files.pick(extensions, callback) end
 function astral.files.cancel(request) end
+---Opens the system picker for an audio file (MP3, M4A/AAC, ALAC, WAV, AIFF, CAF, FLAC, Ogg Vorbis or Opus, WebM/MKV audio, up to 64 MB) and converts it to a Discord voice message: mono 48 kHz Ogg Opus no larger than 1 MiB, its length in seconds, and Discord's waveform (up to 256 bars, base64). Conversion runs off the main thread; `astral.files.cancel` stops waiting. Needs `files.read`.
+---@param callback fun(voice: { name: string, data: string, duration: number, waveform: string }?, reason: string?)
+---@return integer request
+function astral.files.pick_voice(callback) end
 ---Saves bytes to a file of this plugin's own, up to 16 MiB across all its files and 256 files; the plugin's page shows how much it uses. Needs `storage`; API 0.1.42.
 ---@param name string 1 to 128 letters, digits, `.`, `_` or `-`, not starting with `.`
 ---@param data string

@@ -1495,6 +1495,48 @@ pub fn complete_file_pick(request: u64, name: Option<&[u8]>, data: Option<&[u8]>
     call_or_stop(plugin, if picked { 1 } else { 2 }, 0, "file picker callback");
 }
 
+/// Delivers a converted voice message to `astral.files.pick_voice`'s callback:
+/// `{ name, data, duration, waveform }`, or `nil, reason`.
+pub fn complete_voice_pick(request: u64, result: &Result<crate::render::voice::VoiceMessage, String>) {
+    let _held = lock();
+    let Some((plugin, reference)) = take_callback(|plugin| plugin.file_picks.remove(&request)) else {
+        return;
+    };
+    if !unsafe { (*plugin).running() } {
+        return;
+    }
+    let state = unsafe { push_callback(plugin, reference, true) };
+    let delivered = match result {
+        Ok(voice) if voice.ogg.len() <= 1 << 20 => {
+            let waveform = install::encode_base64(&voice.waveform);
+            unsafe {
+                lua::lua_createtable(state, 0, 4);
+                lua::push_str(state, "voice-message.ogg");
+                lua::set_field(state, -2, "name");
+                lua::push_bytes(state, &voice.ogg);
+                lua::set_field(state, -2, "data");
+                lua::lua_pushnumber(state, voice.duration);
+                lua::set_field(state, -2, "duration");
+                lua::push_str(state, &waveform);
+                lua::set_field(state, -2, "waveform");
+            }
+            true
+        }
+        _ => {
+            let reason = match result {
+                Err(reason) => reason.as_str(),
+                Ok(_) => "the voice message is larger than 1 MiB",
+            };
+            unsafe {
+                lua::lua_pushnil(state);
+                lua::push_bytes(state, &reason.as_bytes()[..reason.len().min(256)]);
+            }
+            false
+        }
+    };
+    call_or_stop(plugin, if delivered { 1 } else { 2 }, 0, "voice message picker callback");
+}
+
 pub fn emit_event(name: &str) {
     let Some(
         event @ (Event::AppForeground
