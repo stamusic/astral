@@ -932,6 +932,42 @@ pub fn refresh_settings() {
     host::request(Request::RefreshSettings);
 }
 
+/// Imports a Kettu, Bunny, Vendetta, Enmity or Unbound theme from a link or
+/// from its text, selects it and redraws. Returns the theme's name.
+pub fn import_theme(source: &str) -> Result<String, String> {
+    let Some(current) = state::app() else {
+        return Err("astral is not ready yet".to_owned());
+    };
+    let source = source.trim();
+    let body = if source.starts_with("https://") || source.starts_with("http://") {
+        let (status, bytes) = theme::fetch(source);
+        if !(200..300).contains(&status) {
+            return Err(if status == 0 {
+                "couldn't download the theme".to_owned()
+            } else {
+                format!("the link answered {status}")
+            });
+        }
+        String::from_utf8(bytes).map_err(|_| "the link isn't a theme file".to_owned())?
+    } else {
+        source.to_owned()
+    };
+    if let Some(error) = theme::import_unbound(current, &body, "Imported theme") {
+        return Err(error);
+    }
+    let active = theme::active(current);
+    theme::apply(current, &active);
+    refresh_settings();
+    let name = theme::list(current)
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|entry| entry.get("id").and_then(serde_json::Value::as_str) == Some(active.as_str()))
+        .and_then(|entry| entry.get("name").and_then(serde_json::Value::as_str))
+        .map_or(active.clone(), str::to_owned);
+    Ok(name)
+}
+
 pub fn restart_softly() -> usize {
     app().map_or(0, soft_restart)
 }

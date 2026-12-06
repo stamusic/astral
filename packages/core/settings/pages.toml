@@ -61,7 +61,7 @@ rows = [{ insert = "font-packs" }]
 [[design.sections]]
 title = "ASTRAL_GET_MORE"
 rows = [
-	{ key = "import-unbound-theme", title = "ASTRAL_IMPORT_UNBOUND_THEME", icon = "ic_mana_download", kind = "link", subtitle = "ASTRAL_CONVERT_AN_UNBOUND_THEME_FILE_INTO" },
+	{ key = "import-unbound-theme", title = "ASTRAL_IMPORT_THEME", icon = "ic_mana_download", kind = "link", subtitle = "ASTRAL_IMPORT_THEME_SUBTITLE" },
 	{ key = "browse", title = "ASTRAL_BROWSE_THEMES", icon = "ic_mana_shop", kind = "link" },
 ]
 
