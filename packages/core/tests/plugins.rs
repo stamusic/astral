@@ -216,13 +216,16 @@ fn theme_parity(work: &Path) {
             .import(r##"{"name":"My theme","semanticColors":{"background":["#ABCDEF"]}}"##)
             .is_none()
     );
-    assert_eq!(themes.active(), "unbound-my-theme");
+    assert_eq!(themes.active(), "imported-my-theme");
     assert!(
         themes
             .import(r##"{"name":"My theme","semanticColors":{"background":["#AABBCC"]}}"##)
             .is_none()
     );
-    assert_eq!(colors(&themes.select(&themes.active()), "to")[0], 0xFFAA_BBCC);
+    let imported = themes.select(&themes.active());
+    assert_eq!(colors(&imported["roles"][0], "from"), vec![0xFF20_2020, 0xFFEE_EEEE]);
+    assert_eq!(colors(&imported["roles"][0], "to"), vec![0xFFAA_BBCC, 0xFFAA_BBCC]);
+    assert!(colors(&imported["roles"][1], "to").is_empty());
     assert!(
         themes
             .import(r##"{"name":"Pictured","semanticColors":{"background":["#AABBCC"]},"background":{"url":"https://example.com/sky.png","opacity":0.4}}"##)

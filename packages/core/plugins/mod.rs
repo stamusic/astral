@@ -9,5 +9,7 @@ pub mod repositories;
 pub mod rollback;
 pub mod signatures;
 pub mod storage;
+pub mod theme_import;
+pub mod theme_tokens;
 pub mod themes;
 pub mod trace;

@@ -54,6 +54,15 @@ fn apply_style(style: &Value) {
         theme::astral_wire_set_palette(from.as_ptr(), to.as_ptr(), count);
         theme::astral_wire_set_background_gradient(gradient.as_ptr(), gradient.len());
     }
+    let roles = style.get("roles").and_then(Value::as_array).cloned().unwrap_or_default();
+    for role in 0..theme::ROLES {
+        let palette = roles.get(role).cloned().unwrap_or(Value::Null);
+        let (from, to) = (colors(&palette, "from"), colors(&palette, "to"));
+        let count = from.len().min(to.len());
+        unsafe {
+            theme::astral_wire_set_role_palette(c_int::try_from(role).unwrap_or(0), from.as_ptr(), to.as_ptr(), count);
+        }
+    }
     theme::astral_wire_set_scales(number(style, "radius"), number(style, "font"));
     let image = style.get("image").and_then(Value::as_str).unwrap_or_default();
     let opacity = number(style, "imageOpacity");

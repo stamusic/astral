@@ -4,20 +4,21 @@ use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
+use crate::plugins::{theme_import, theme_tokens};
 use crate::settings::store::{AstralSettingsHandle, store as settings_store};
 use crate::support::bridge::{AstralRustString, bytes, optional, path};
 use crate::support::files::{join_path, list_directory, read_text, resolve_inside, write_atomically};
 use crate::support::toml_json;
-use crate::wire::theme::astral_wire_surface_of;
+use crate::wire::theme::ROLES;
 
 const RGB_HEX_LENGTH: usize = 6;
 const ARGB_HEX_LENGTH: usize = 8;
 
-const DISCORD_BLURPLE: u32 = 0xFF58_65F2;
-const SURFACE_BACKGROUNDS: usize = 0;
-const SURFACE_TEXT: usize = 1;
-const SURFACE_ACCENTS: usize = 2;
 const SURFACE_NAMES: [&str; 3] = ["backgrounds", "text", "accents"];
+/// `[roles.<name>]` tables, in the engine's role order.
+const ROLE_NAMES: [&str; ROLES] = ["background", "text", "border", "icon"];
+/// Tables that make a theme file a theme.
+const COLOR_TABLES: [&str; 4] = ["colors", "tokens", "raw", "roles"];
 
 fn text(object: &Value, key: &str) -> String {
     object.get(key).and_then(Value::as_str).unwrap_or("").to_owned()
@@ -125,7 +126,7 @@ impl Themes<'_> {
                 let id = text(&theme, "id");
                 if id.is_empty()
                     || text(&theme, "name").is_empty()
-                    || !theme.get("colors").is_some_and(Value::is_object)
+                    || !COLOR_TABLES.iter().any(|table| theme.get(*table).is_some_and(Value::is_object))
                     || !seen.insert(id)
                 {
                     continue;
@@ -156,6 +157,7 @@ impl Themes<'_> {
         }
         let raw = self.palette("raw");
         let tokens = self.palette("semantic");
+        let resolved = theme_tokens::resolve_theme(&object(theme, "tokens"), &object(theme, "raw"), &raw, &tokens);
         let original = mapped.clone();
         for (_, entry) in entries(&tokens) {
             let Some(to) = original.get(&semantic(entry, "dark", &raw)) else {
@@ -168,6 +170,27 @@ impl Themes<'_> {
                 }
             }
         }
+        // [colors] is an explicit override for every role; [tokens] and [raw] fill in.
+        let explicit: HashSet<u32> = mapped.keys().copied().collect();
+        for (from, to) in resolved.shared {
+            mapped.entry(from).or_insert(to);
+        }
+        let explicit_roles = object(theme, "roles");
+        let roles: Vec<Value> = resolved
+            .roles
+            .into_iter()
+            .zip(ROLE_NAMES)
+            .map(|(mut palette, name)| {
+                palette.retain(|from, _| !explicit.contains(from));
+                for (key, value) in entries(&object(&explicit_roles, name)) {
+                    let (from, to) = (color(key), value.as_str().map_or(0, color));
+                    if from != 0 && to != 0 {
+                        palette.insert(from, to);
+                    }
+                }
+                json!({"from": palette.keys().collect::<Vec<_>>(), "to": palette.values().collect::<Vec<_>>()})
+            })
+            .collect();
         let background = object(theme, "background");
         let gradient: Vec<u32> = background
             .get("gradient")
@@ -188,6 +211,7 @@ impl Themes<'_> {
         json!({
             "from": mapped.keys().collect::<Vec<_>>(),
             "to": mapped.values().collect::<Vec<_>>(),
+            "roles": roles,
             "gradient": gradient,
             "image": background_image(&background),
             "imageOpacity": number(&background, "opacity"),
@@ -202,105 +226,27 @@ impl Themes<'_> {
 
     unsafe fn import_unbound(&self, settings: *const AstralSettingsHandle, source: &[u8], fallback: &str) -> Option<&'static str> {
         let Ok(parsed) = serde_json::from_slice::<Value>(source) else {
-            return Some("not an Unbound theme");
+            return Some("not a theme file");
         };
-        if !parsed.is_object() {
-            return Some("not an Unbound theme");
-        }
-        let pick = |first: &str, second: &str| {
-            let value = object(&parsed, first);
-            if value.as_object().is_some_and(Map::is_empty) {
-                object(&parsed, second)
-            } else {
-                value
-            }
+        let Some(imported) = theme_import::read(&parsed) else {
+            return Some("not a Kettu, Bunny, Vendetta, Enmity or Unbound theme");
         };
-        let raw = pick("raw", "rawColors");
-        let tokens = pick("semantic", "semanticColors");
-        if raw.as_object().is_some_and(Map::is_empty) && tokens.as_object().is_some_and(Map::is_empty) {
-            return Some("the theme has no raw or semantic colours to convert");
+        if imported.tokens.is_empty() && imported.raw.is_empty() {
+            return Some("the theme has no colours to convert");
         }
-        let base = self.palette("raw");
-        let semantics = self.palette("semantic");
-        let mut colors: BTreeMap<u32, u32> = BTreeMap::new();
-        for (name, replacement) in entries(&raw) {
-            let from = color(&argb(&text(&base, name)));
-            let to = replacement.as_str().map_or(0, |value| color(&argb(value)));
-            if from != 0 && to != 0 && from != to {
-                colors.insert(from, to);
-            }
-        }
-        for (name, replacement) in entries(&tokens) {
-            let from = semantic(&object(&semantics, name), "dark", &base);
-            let value = match replacement {
-                Value::Array(values) => values.first().cloned().unwrap_or(Value::Null),
-                other => other.clone(),
-            };
-            let to = value.as_str().map_or(0, |value| color(&argb(value)));
-            if from != 0 && to != 0 && from != to {
-                colors.insert(from, to);
-            }
-        }
-        if colors.is_empty() {
+        let (discord_raw, semantic) = (self.palette("raw"), self.palette("semantic"));
+        let known = imported.tokens.iter().any(|(name, _)| semantic.get(name).is_some())
+            || imported.raw.iter().any(|(name, _)| discord_raw.get(name).is_some());
+        if !known {
             return Some("none of the theme's colours match Discord's palette");
         }
-        let mut name = text(&parsed, "name");
-        if name.is_empty() {
-            name = fallback.to_owned();
-        }
-        let identifier = format!("unbound-{}", slug(&name));
-        let mut out = format!(
-            "id = {}\nname = {}\nversion = '0.0.1'\ndescription = 'Imported from an Unbound theme'\n\n[colors]\n",
-            Value::String(identifier.clone()),
-            Value::String(name)
-        );
-        let mut tints = [0u32; 3];
-        let mut chroma = [0f64; 3];
-        for (from, to) in &colors {
-            out.push_str(&format!("{from:08X} = '{to:08X}'\n"));
-            let rgb = [(to >> 16) & 255, (to >> 8) & 255, to & 255];
-            let mut score = f64::from(rgb.iter().max().unwrap_or(&0) - rgb.iter().min().unwrap_or(&0)) / 255.0;
-            if *from == DISCORD_BLURPLE {
-                score += 1.0;
-            }
-            let surface = (astral_wire_surface_of(*from).max(0) as usize).min(2);
-            if score > chroma[surface] {
-                tints[surface] = *to;
-                chroma[surface] = score;
-            }
-        }
-        let tint = [tints[SURFACE_ACCENTS], tints[SURFACE_BACKGROUNDS], tints[SURFACE_TEXT]]
-            .into_iter()
-            .find(|tint| *tint != 0)
-            .unwrap_or(0);
-        if tint != 0 {
-            out.push_str(&format!(
-                "\n[tint]\ncolor = '#{:06X}'\nsaturation = 0.4\nneutral = 0.3\n",
-                tint & 0xFF_FFFF
-            ));
-        }
-        let background = object(&parsed, "background");
-        let url = text(&background, "url");
-        if url.starts_with("https://") {
-            let opacity = background
-                .get("opacity")
-                .and_then(Value::as_f64)
-                .filter(|value| *value > 0.0)
-                .unwrap_or(1.0);
-            out.push_str(&format!("\n[background]\nimage = {}\nopacity = {opacity}\n", Value::String(url)));
-        }
-        if tints[SURFACE_BACKGROUNDS] != 0 && chroma[SURFACE_BACKGROUNDS] > 0.03 {
-            out.push_str(&format!(
-                "\n[tint.backgrounds]\ncolor = '#{:06X}'\nsaturation = 0.35\n",
-                tints[SURFACE_BACKGROUNDS] & 0xFF_FFFF
-            ));
-        }
-        if tints[SURFACE_TEXT] != 0 && chroma[SURFACE_TEXT] > 0.03 {
-            out.push_str(&format!(
-                "\n[tint.text]\ncolor = '#{:06X}'\nsaturation = 0.4\n",
-                tints[SURFACE_TEXT] & 0xFF_FFFF
-            ));
-        }
+        let name = if imported.name.is_empty() {
+            fallback.to_owned()
+        } else {
+            imported.name.clone()
+        };
+        let identifier = format!("imported-{}", slug(&name));
+        let out = theme_import::to_toml(&imported, &identifier, &name);
         let directory = self.directory();
         let target = join_path(&directory, format!("{identifier}.toml").as_bytes());
         let _ = std::fs::create_dir_all(self.path(&directory));

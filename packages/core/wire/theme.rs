@@ -15,6 +15,13 @@ const SURFACES: usize = 3;
 const SURFACE_BACKGROUNDS: c_int = 0;
 const SURFACE_TEXT: c_int = 1;
 const SURFACE_ACCENTS: c_int = 2;
+/// Per-role palettes: a colour on a background, text, border or icon
+/// property is looked up in that role's palette before the shared one.
+pub const ROLES: usize = 4;
+pub const ROLE_BACKGROUND: usize = 0;
+pub const ROLE_TEXT: usize = 1;
+pub const ROLE_BORDER: usize = 2;
+pub const ROLE_ICON: usize = 3;
 const TRACKED_LIMIT: usize = 24576;
 const FIRST_ASTRAL_ID: i32 = 0x7a00_0000;
 const DEFAULT_SATURATION: f64 = 0.45;
@@ -29,6 +36,7 @@ struct SurfaceTint {
 
 struct Theme {
     palette: Vec<(u32, u32)>,
+    roles: [Vec<(u32, u32)>; ROLES],
     radius_scale: f64,
     font_scale: f64,
     background_stops: Vec<u32>,
@@ -40,6 +48,7 @@ struct Theme {
 
 static THEME: Mutex<Theme> = Mutex::new(Theme {
     palette: Vec::new(),
+    roles: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
     radius_scale: 1.0,
     font_scale: 1.0,
     background_stops: Vec::new(),
@@ -71,13 +80,30 @@ fn slice<'a, T>(pointer: *const T, count: usize) -> &'a [T] {
     }
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn astral_wire_set_palette(from: *const u32, to: *const u32, count: usize) {
+fn sorted_palette(from: *const u32, to: *const u32, count: usize) -> Vec<(u32, u32)> {
     let (from, to) = (slice(from, count), slice(to, count));
     let mut palette: Vec<(u32, u32)> = from.iter().zip(to).take(MAX_PALETTE).map(|(from, to)| (*from, *to)).collect();
     palette.sort_by_key(|entry| entry.0);
     palette.dedup_by_key(|entry| entry.0);
+    palette
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn astral_wire_set_palette(from: *const u32, to: *const u32, count: usize) {
+    let palette = sorted_palette(from, to, count);
     theme(|theme| theme.palette = palette);
+}
+
+/// Sets the palette for one role (`ROLE_BACKGROUND`, `ROLE_TEXT`,
+/// `ROLE_BORDER` or `ROLE_ICON`). An empty palette clears it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn astral_wire_set_role_palette(role: c_int, from: *const u32, to: *const u32, count: usize) {
+    let Ok(role) = usize::try_from(role) else { return };
+    if role >= ROLES {
+        return;
+    }
+    let palette = sorted_palette(from, to, count);
+    theme(|theme| theme.roles[role] = palette);
 }
 
 #[unsafe(no_mangle)]
@@ -230,9 +256,42 @@ fn any_tint(theme: &Theme) -> bool {
     theme.tint != 0 || theme.surfaces.iter().any(|surface| surface.color != 0)
 }
 
-fn themed_color(theme: &Theme, color: u32) -> Option<u32> {
-    if let Ok(index) = theme.palette.binary_search_by_key(&color, |entry| entry.0) {
-        return Some(theme.palette[index].1);
+fn has_palette(theme: &Theme) -> bool {
+    !theme.palette.is_empty() || theme.roles.iter().any(|palette| !palette.is_empty())
+}
+
+fn lookup(palette: &[(u32, u32)], color: u32) -> Option<u32> {
+    palette
+        .binary_search_by_key(&color, |entry| entry.0)
+        .ok()
+        .map(|index| palette[index].1)
+}
+
+/// The role a colour property paints, if it has one.
+fn role_of(properties: &AstralWireProperties, property: u16) -> Option<usize> {
+    if property == properties.background || property == properties.active_background {
+        Some(ROLE_BACKGROUND)
+    } else if property == properties.color || property == properties.placeholder_color {
+        Some(ROLE_TEXT)
+    } else if property == properties.border_color || property == properties.active_border_color || property == properties.focus_border_color
+    {
+        Some(ROLE_BORDER)
+    } else if property == properties.tint {
+        Some(ROLE_ICON)
+    } else {
+        None
+    }
+}
+
+fn themed_color(theme: &Theme, color: u32, role: Option<usize>) -> Option<u32> {
+    if let Some(mapped) = role
+        .and_then(|role| theme.roles.get(role))
+        .and_then(|palette| lookup(palette, color))
+    {
+        return Some(mapped);
+    }
+    if let Some(mapped) = lookup(&theme.palette, color) {
+        return Some(mapped);
     }
     if color >> 24 == 0 {
         return None;
@@ -287,7 +346,7 @@ fn gradient_writes(theme: &Theme, bytes: &[u8], start: usize, end: usize, replac
             let mapped = if replace_all {
                 Some(recoloured_stop(color, background_stop(theme, index, count)))
             } else {
-                themed_color(theme, color)
+                themed_color(theme, color, Some(ROLE_BACKGROUND))
             };
             if let Some(color) = mapped {
                 writes.push(Write { at, tag: stop_tag, color });
@@ -385,7 +444,7 @@ pub fn patch_colors(bytes: &mut [u8], spans: &[Span]) -> bool {
                 }
                 if property == properties.background_gradient && tag == Tag::Map {
                     let replace_all = !theme.background_stops.is_empty() && span.id > 0 && span.id < FIRST_ASTRAL_ID;
-                    if replace_all || !theme.palette.is_empty() || any_tint(theme) {
+                    if replace_all || has_palette(theme) || any_tint(theme) {
                         colors.extend(gradient_writes(theme, bytes, at, cursor.offset(), replace_all, properties.colors));
                     }
                     continue;
@@ -394,7 +453,7 @@ pub fn patch_colors(bytes: &mut [u8], spans: &[Span]) -> bool {
                     continue;
                 }
                 let color = u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
-                if let Some(mapped) = themed_color(theme, color) {
+                if let Some(mapped) = themed_color(theme, color, role_of(&properties, property)) {
                     colors.push(Write { at, tag, color: mapped });
                 }
             }
@@ -437,7 +496,7 @@ pub(crate) fn tracked_color(id: i32, property: u16) -> Option<u32> {
 }
 
 pub(crate) fn shown_color(color: u32) -> u32 {
-    theme(|theme| themed_color(theme, color)).flatten().unwrap_or(color)
+    theme(|theme| themed_color(theme, color, None)).flatten().unwrap_or(color)
 }
 
 fn tracked_property(properties: &AstralWireProperties, property: u16, tag: u8) -> bool {
@@ -531,7 +590,7 @@ fn put_tracked(out: &mut Out, theme: &Theme, properties: &AstralWireProperties, 
     match value {
         TrackedValue::Color { tag, color } => {
             out.put8(*tag);
-            out.put32(themed_color(theme, *color).unwrap_or(*color));
+            out.put32(themed_color(theme, *color, role_of(properties, property)).unwrap_or(*color));
             if *tag == Tag::Long {
                 out.put32(0);
             }
@@ -553,7 +612,7 @@ fn put_tracked(out: &mut Out, theme: &Theme, properties: &AstralWireProperties, 
         TrackedValue::Gradient(bytes) => {
             out.put_tag(Tag::Map);
             let mut copy = bytes.clone();
-            if !theme.background_stops.is_empty() || !theme.palette.is_empty() || any_tint(theme) {
+            if !theme.background_stops.is_empty() || has_palette(theme) || any_tint(theme) {
                 let writes = gradient_writes(theme, &copy, 0, copy.len(), !theme.background_stops.is_empty(), properties.colors);
                 apply(&mut copy, &writes);
             }
@@ -607,7 +666,7 @@ pub extern "C" fn astral_wire_forget_colors() {
 pub extern "C" fn wire_theme_active() -> c_int {
     theme(|theme| {
         c_int::from(
-            !theme.palette.is_empty()
+            has_palette(theme)
                 || any_tint(theme)
                 || theme.radius_scale != 1.0
                 || theme.font_scale != 1.0
