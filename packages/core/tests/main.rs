@@ -41,6 +41,8 @@ mod media_save;
 mod message_identifiers;
 mod metrickit;
 mod network_policy;
+#[cfg(feature = "audio")]
+mod ogg_audio;
 mod pattern_locate;
 mod permissions;
 mod phoenix_gate;
