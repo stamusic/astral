@@ -15,6 +15,11 @@ pub mod image;
 #[path = "image_off.rs"]
 pub mod image;
 pub mod image_assets;
+#[cfg(feature = "audio")]
+pub mod ogg_audio;
+#[cfg(not(feature = "audio"))]
+#[path = "ogg_audio_off.rs"]
+pub mod ogg_audio;
 #[cfg(feature = "graphics")]
 pub mod svg;
 #[cfg(not(feature = "graphics"))]

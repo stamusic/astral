@@ -5,6 +5,7 @@ pub mod file_picker;
 pub mod fps_overlay;
 pub mod lua_composer;
 pub mod media_editor;
+pub mod ogg_audio;
 pub mod pick_offer;
 pub mod picked_media;
 pub mod picture_in_picture;
