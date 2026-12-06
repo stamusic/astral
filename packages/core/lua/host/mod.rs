@@ -9,6 +9,7 @@ pub mod http;
 pub mod images;
 pub mod install;
 pub mod nodes;
+pub mod objc;
 pub mod outgoing;
 pub mod phoenix;
 pub mod regex;
@@ -81,6 +82,15 @@ fn lock_within(patience: std::time::Duration) -> Option<std::sync::MutexGuard<'s
             Err(std::sync::TryLockError::WouldBlock) => return None,
         }
     }
+}
+
+pub fn try_lock_within(patience: std::time::Duration) -> Option<Held> {
+    if DEPTH.get() == 0 {
+        let guard = lock_within(patience)?;
+        HELD.with(|held| *held.borrow_mut() = Some(guard));
+    }
+    DEPTH.set(DEPTH.get() + 1);
+    Some(Held)
 }
 
 pub fn try_lock() -> Option<Held> {
@@ -273,6 +283,10 @@ pub struct Plugin {
     pub signed: bool,
     pub enabled: bool,
     pub internal: bool,
+    /// Full app access: every permission, astral's internal APIs, the
+    /// Objective-C bridge and larger limits. Needs the `unrestricted`
+    /// permission, developer mode and the user's per-plugin consent.
+    pub unrestricted: bool,
     pub sandbox: Option<core::ptr::NonNull<Sandbox>>,
     pub state: Option<core::ptr::NonNull<LuaState>>,
     pub switches: Vec<Switch>,
@@ -636,6 +650,7 @@ pub(crate) fn stop_plugin(plugin: *mut Plugin) {
         }
         unsafe { lua::lua_settop(state, top) };
     }
+    objc::stop(unsafe { &*plugin });
     let plugin_ref = unsafe { &mut *plugin };
     let state = plugin_ref.state();
     let timers = core::mem::take(&mut plugin_ref.timers);
@@ -796,6 +811,24 @@ pub fn sync_profile_tabs() {
     crate::wire::profile_tabs::set_registered(registered);
 }
 
+pub const UNRESTRICTED_MEMORY_LIMIT: usize = 96 << 20;
+pub const UNRESTRICTED_BUDGET_SLICES: c_int = 4000;
+
+pub fn full_access_key(identifier: &str) -> String {
+    format!("full-access.{identifier}")
+}
+
+/// Whether the user has given this plugin full app access. Consent only
+/// counts while developer mode is on, so turning developer mode off takes
+/// every plugin back to its declared permissions.
+pub(crate) fn full_access_granted(plugin: &Plugin) -> bool {
+    plugin.permissions.contains(&Capability::Unrestricted)
+        && with_store(false, |store| {
+            store.get_boolean("astral", "developer-mode", false)
+                && store.get_boolean("astral", &full_access_key(plugin.identifier()), false)
+        })
+}
+
 pub(crate) fn runnable(plugin: &Plugin) -> bool {
     plugin.signed || with_store(false, |store| store.get_boolean("astral", "developer-mode", false))
 }
@@ -819,7 +852,16 @@ pub(crate) fn start_plugin(plugin: *mut Plugin) -> bool {
         );
         return false;
     }
-    let sandbox = astral_lua_sandbox_new(MEMORY_LIMIT, BUDGET_SLICES, SLICE_INSTRUCTIONS);
+    let unrestricted = full_access_granted(unsafe { &*plugin });
+    unsafe { (*plugin).unrestricted = unrestricted };
+    let sandbox = if unrestricted {
+        astral_lua_sandbox_new(UNRESTRICTED_MEMORY_LIMIT, UNRESTRICTED_BUDGET_SLICES, SLICE_INSTRUCTIONS)
+    } else {
+        astral_lua_sandbox_new(MEMORY_LIMIT, BUDGET_SLICES, SLICE_INSTRUCTIONS)
+    };
+    if unrestricted {
+        unsafe { crate::lua::sandbox::allow_text_load(sandbox) };
+    }
     let plugin_ref = unsafe { &mut *plugin };
     plugin_ref.reset_health();
     plugin_ref.sandbox = core::ptr::NonNull::new(sandbox);
@@ -1154,6 +1196,8 @@ pub fn plugins_json() -> Value {
             "directory": plugin.package.directory,
             "signed": plugin.signed,
             "internal": plugin.internal,
+            "unrestricted": plugin.unrestricted,
+            "wantsFullAccess": plugin.permissions.contains(&Capability::Unrestricted),
             "conflicts": conflicts_json(plugin, &all),
         }));
     }

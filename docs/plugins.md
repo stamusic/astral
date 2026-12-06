@@ -73,7 +73,7 @@ Marketplace plugins and the catalog are signed with astral's Ed25519 key (`keys/
 
 ## Sandbox
 
-Each plugin gets its own `lua_State` with `base`, `table`, `string`, `math`, `utf8` and `coroutine`. `dofile`, `loadfile`, `load`, `require` and `collectgarbage` are removed. A state has an 8 MB heap and a 200,000-instruction budget per call; five errors stop the plugin, and its card shows the error.
+Each plugin gets its own `lua_State` with `base`, `table`, `string`, `math`, `utf8` and `coroutine`. `dofile`, `loadfile`, `load`, `require` and `collectgarbage` are removed (plugins with [full app access](#full-app-access) get a text-only `load`). A state has an 8 MB heap and a 200,000-instruction budget per call; five errors stop the plugin, and its card shows the error.
 
 ## API 0.1.0
 
@@ -198,6 +198,17 @@ end)
 ## Internal plugins
 
 Client features written as plugins live in `packages/addons/internal/` and ship inside astral: Support Gate, Debug Card (adds `/debug`), App Icons, Cutout Logo and Network Inspector. They always run, cannot be removed, load their committed `.luac` (rebuilt by `cargo astral sign`, checked by `cargo astral test`), and may declare `internal`, which unlocks APIs no marketplace plugin can call. A marketplace plugin that declares `internal` still gets an error from those APIs. `astral.client` holds the internal calls behind those three: `app_icons`, `set_app_icon`, `set_cutout`, `network_recording`, `set_network_recording`, `network_requests` and `clear_network`.
+
+## Full app access
+
+A plugin that declares `unrestricted` can ask for full app access. It gets it only while Developer mode is on and the user has turned on **Allow full app access** on the plugin's page; turning either off and the plugin restarts with just what it declared. With full access a plugin:
+
+- passes every permission check and can call the internal APIs above, including `astral.phoenix.call` and `astral.phoenix.methods` for any Phoenix host method;
+- gets a 96 MB heap and 100 times the instruction budget per call;
+- gets `load(source, name)` back, for source text (never bytecode), so it can build or download code and run it;
+- gets `astral.objc`, a bridge to the Objective-C runtime on iOS. See [full-access.md](full-access.md).
+
+Full access can read your Discord token and everything else in the app, so it is meant for plugins you wrote or trust completely.
 
 ## Builtins
 

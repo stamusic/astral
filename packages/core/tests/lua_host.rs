@@ -2156,6 +2156,7 @@ fn runtime_surface_matches_the_sdk(work: &Path) {
 
 #[test]
 fn lua_host_scenarios() {
+    let _guard = support::host_guard();
     let work = support::work("lua-host");
     runtime_surface_matches_the_sdk(&work);
     plugin_conflicts(&work);

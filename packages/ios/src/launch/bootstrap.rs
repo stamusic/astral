@@ -282,6 +282,8 @@ fn start_plugins() {
         return;
     }
     crate::phoenix::dynamic_cutout::AstralInitializeDynamicCutout();
+    // Before plugins start, so ones with full app access get astral.objc.
+    crate::interface::objc_bridge::AstralInstallObjcBridge();
     app::start();
     crate::phoenix::message_menu::AstralInstallMessageMenu();
     crate::interface::audio_rate::AstralInstallAudioRate();

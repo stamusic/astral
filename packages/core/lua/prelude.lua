@@ -1233,3 +1233,195 @@ if native_toasts then
 		return astral.toasts.show({ title = title, content = content })
 	end
 end
+
+-- astral.objc: the Objective-C bridge for plugins with full app access.
+-- Natives hand objects over as { __objc = id }; here they become wrappers
+-- with method-call sugar that release their object when Lua collects them.
+if astral.objc then
+	local raw = astral.objc
+	local objc = {}
+	local live = setmetatable({}, { __mode = "v" })
+	local Object = {}
+	local senders = {}
+
+	local function is_handle(value)
+		return type(value) == "table" and rawget(value, "__objc") ~= nil and next(value, next(value)) == nil
+	end
+
+	local function wrap(value)
+		if not is_handle(value) then
+			return value
+		end
+		local id = rawget(value, "__objc")
+		local existing = live[id]
+		if existing then
+			return existing
+		end
+		local object = setmetatable({ __objc = id }, Object)
+		live[id] = object
+		return object
+	end
+
+	local function wrap_all(...)
+		local packed = table.pack(...)
+		for index = 1, packed.n do
+			packed[index] = wrap(packed[index])
+		end
+		return table.unpack(packed, 1, packed.n)
+	end
+
+	-- `view:setHidden_(true)` sends setHidden:; a double underscore stands
+	-- for a real one (`_privateThing__value_` sends _privateThing_value:).
+	local function selector_of(key)
+		return (key:gsub("__", "\0"):gsub("_", ":"):gsub("\0", "_"))
+	end
+
+	local helpers = {}
+
+	function helpers.call(self, selector, ...)
+		return wrap(raw.send(self, selector, ...))
+	end
+
+	function helpers.ivar(self, name)
+		return wrap(raw.get_ivar(self, name))
+	end
+
+	function helpers.set_ivar(self, name, value)
+		raw.set_ivar(self, name, value)
+	end
+
+	function helpers.inspect(self)
+		return raw.inspect(self)
+	end
+
+	function helpers.responds(self, selector)
+		return raw.responds(self, selector)
+	end
+
+	function helpers.address(self)
+		return raw.inspect(self).address
+	end
+
+	function helpers.release(self)
+		live[rawget(self, "__objc")] = nil
+		raw.release(self)
+	end
+
+	function Object.__index(_, key)
+		local helper = helpers[key]
+		if helper then
+			return helper
+		end
+		if type(key) ~= "string" then
+			return nil
+		end
+		local sender = senders[key]
+		if not sender then
+			local selector = selector_of(key)
+			sender = function(self, ...)
+				return wrap(raw.send(self, selector, ...))
+			end
+			senders[key] = sender
+		end
+		return sender
+	end
+
+	function Object.__newindex()
+		error("astral.objc: objects have no Lua fields; send a setter instead, like obj:setAlpha_(0.5)", 2)
+	end
+
+	function Object.__tostring(self)
+		local info = raw.inspect(self)
+		return info.text or info.description
+	end
+
+	function Object.__eq(left, right)
+		return rawget(left, "__objc") == rawget(right, "__objc")
+	end
+
+	function Object.__gc(self)
+		local id = rawget(self, "__objc")
+		if live[id] == nil then
+			pcall(raw.release, { __objc = id })
+		end
+	end
+
+	local classes = {}
+	objc.classes = setmetatable({}, {
+		__index = function(_, name)
+			local class = classes[name]
+			if class == nil then
+				class = wrap(raw.class(name))
+				classes[name] = class
+			end
+			return class
+		end,
+	})
+
+	function objc.class(name)
+		return objc.classes[name]
+	end
+
+	function objc.send(target, selector, ...)
+		return wrap(raw.send(target, selector, ...))
+	end
+
+	function objc.string(text)
+		return wrap(raw.send("NSString", "stringWithString:", tostring(text)))
+	end
+
+	function objc.is_object(value)
+		return getmetatable(value) == Object
+	end
+
+	function objc.hook(class, selector, handler)
+		return raw.hook(class, selector, function(self, _, ...)
+			return handler(wrap(self), wrap_all(...))
+		end)
+	end
+
+	function objc.add_method(class, selector, types, handler)
+		return raw.add_method(class, selector, types, function(self, _, ...)
+			return handler(wrap(self), wrap_all(...))
+		end)
+	end
+
+	function objc.original(...)
+		return wrap(raw.original(...))
+	end
+
+	function objc.block(signature, handler)
+		return wrap(raw.block(signature, function(...)
+			return handler(wrap_all(...))
+		end))
+	end
+
+	function objc.subclass(name, superclass)
+		return wrap(raw.subclass(name, superclass))
+	end
+
+	function objc.from_address(address)
+		return wrap(raw.from_address(address))
+	end
+
+	function objc.ivar(target, name)
+		return wrap(raw.get_ivar(target, name))
+	end
+
+	objc.set_ivar = raw.set_ivar
+	objc.unhook = raw.unhook
+	objc.methods = raw.methods
+	objc.ivars = raw.ivars
+	objc.inspect = raw.inspect
+	objc.responds = raw.responds
+	objc.text = raw.text
+
+	function objc.release(object)
+		if is_handle(object) or getmetatable(object) == Object then
+			live[rawget(object, "__objc")] = nil
+			raw.release({ __objc = rawget(object, "__objc") })
+		end
+	end
+
+	astral.objc = objc
+end

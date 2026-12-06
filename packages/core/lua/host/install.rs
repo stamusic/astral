@@ -7,6 +7,7 @@ use crate::lua::host::client;
 use crate::lua::host::graphemes;
 use crate::lua::host::http;
 use crate::lua::host::images;
+use crate::lua::host::objc;
 use crate::lua::host::phoenix;
 use crate::lua::host::regex;
 use crate::lua::host::ui;
@@ -115,6 +116,23 @@ entries! {
     client_clear_network => client::clear_network,
     phoenix_call => phoenix::call,
     phoenix_methods => phoenix::methods,
+    objc_class => objc::class,
+    objc_send => objc::send,
+    objc_responds => objc::responds,
+    objc_release => objc::release,
+    objc_inspect => objc::inspect,
+    objc_text => objc::text,
+    objc_from_address => objc::from_address,
+    objc_methods => objc::methods,
+    objc_ivars => objc::ivars,
+    objc_get_ivar => objc::get_ivar,
+    objc_set_ivar => objc::set_ivar,
+    objc_hook => objc::hook,
+    objc_add_method => objc::add_method,
+    objc_unhook => objc::unhook,
+    objc_subclass => objc::subclass,
+    objc_block => objc::block,
+    objc_original => objc::original,
     protobuf_set_bool_path => api::protobuf_set_bool_path,
     images_prefetch => images::prefetch,
     images_pin => images::pin,
@@ -458,6 +476,32 @@ pub(crate) fn install_api(plugin: *mut Plugin) {
             ],
         );
         group(state, plugin, "phoenix", &[("call", phoenix_call), ("methods", phoenix_methods)]);
+        if (*plugin).unrestricted && objc::available() {
+            group(
+                state,
+                plugin,
+                "objc",
+                &[
+                    ("class", objc_class),
+                    ("send", objc_send),
+                    ("responds", objc_responds),
+                    ("release", objc_release),
+                    ("inspect", objc_inspect),
+                    ("text", objc_text),
+                    ("from_address", objc_from_address),
+                    ("methods", objc_methods),
+                    ("ivars", objc_ivars),
+                    ("get_ivar", objc_get_ivar),
+                    ("set_ivar", objc_set_ivar),
+                    ("hook", objc_hook),
+                    ("add_method", objc_add_method),
+                    ("unhook", objc_unhook),
+                    ("subclass", objc_subclass),
+                    ("block", objc_block),
+                    ("original", objc_original),
+                ],
+            );
+        }
         group(state, plugin, "code", &[("highlight", api::astral_lua_code_highlight)]);
         group(
             state,

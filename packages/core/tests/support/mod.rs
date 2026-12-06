@@ -24,6 +24,13 @@ const ADVERTISED: [&str; 7] = [
 ];
 const SETTINGS_RECHECK_MS: u64 = 500;
 
+static HOST_GUARD: Mutex<()> = Mutex::new(());
+
+/// The plugin host is process-wide; tests that start it take this first.
+pub fn host_guard() -> std::sync::MutexGuard<'static, ()> {
+    HOST_GUARD.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 pub fn work(name: &str) -> PathBuf {
     let directory = std::env::temp_dir().join(format!("astral-core-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&directory);

@@ -50,7 +50,7 @@ fn platform_flag(method: &str, arguments: &Value) -> bool {
 
 pub unsafe fn has_permission(state: *mut LuaState, capability: Capability) -> bool {
     let plugin = crate::lua::host::plugin_of(state);
-    !plugin.is_null() && unsafe { (*plugin).permissions.contains(&capability) }
+    !plugin.is_null() && unsafe { (*plugin).unrestricted || (*plugin).permissions.contains(&capability) }
 }
 
 pub unsafe fn require_permission(state: *mut LuaState, capability: Capability) -> Result<(), String> {
@@ -64,7 +64,7 @@ pub unsafe fn require_permission(state: *mut LuaState, capability: Capability) -
 pub unsafe fn require_internal(state: *mut LuaState, call: &str) -> Result<(), String> {
     unsafe { require_permission(state, Capability::Internal) }?;
     let plugin = crate::lua::host::plugin_of(state);
-    if !plugin.is_null() && unsafe { (*plugin).internal } {
+    if !plugin.is_null() && unsafe { (*plugin).internal || (*plugin).unrestricted } {
         Ok(())
     } else {
         Err(format!("{call} is only available to astral's internal plugins"))

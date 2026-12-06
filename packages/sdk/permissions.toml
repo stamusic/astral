@@ -40,6 +40,7 @@
 "astral.files.cancel" = "files.read"
 "astral.files.list" = "storage"
 "astral.files.pick" = "files.read"
+"astral.files.pick_voice" = "files.read"
 "astral.files.read" = "storage"
 "astral.files.remove" = "storage"
 "astral.files.usage" = "storage"

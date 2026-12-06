@@ -689,6 +689,26 @@ fn plugin_page(identifier: &str) -> Value {
             row(&format!("permission.{permission}"), &description, icon, ROW_INFO)
         })
         .collect();
+    if flag(&plugin, "wantsFullAccess") && !flag(&plugin, "internal") {
+        let allowed = setting(&crate::lua::host::full_access_key(identifier));
+        let subtitle = if setting("developer-mode") {
+            tr("ASTRAL_FULL_ACCESS_SUBTITLE")
+        } else {
+            tr("ASTRAL_FULL_ACCESS_NEEDS_DEVELOPER_MODE")
+        };
+        permissions.push(with(
+            row("full-access", tr("ASTRAL_FULL_ACCESS"), "res://ic_mana_warning", ROW_SWITCH),
+            json!({"on": allowed && setting("developer-mode"), "subtitle": subtitle}),
+        ));
+        if flag(&plugin, "unrestricted") {
+            permissions.push(row(
+                "full-access-active",
+                tr("ASTRAL_FULL_ACCESS_ACTIVE"),
+                "res://ic_mana_bug",
+                ROW_INFO,
+            ));
+        }
+    }
     if permissions.is_empty() {
         permissions.push(row(
             "permission.none",
@@ -1595,6 +1615,15 @@ fn plugin_action(identifier: &str, key: &str, changed: &Changed) -> Option<Strin
     };
     if key == "switch.enabled" || key == "retry" {
         toggle_enabled(identifier, &plugin);
+    } else if key == "switch.full-access" && flag(&plugin, "wantsFullAccess") && !flag(&plugin, "internal") {
+        if setting("developer-mode") {
+            toggle(&crate::lua::host::full_access_key(identifier));
+            // Restart so the plugin comes back with (or without) full access.
+            if plugin_enabled(&plugin) {
+                set_enabled(identifier, true);
+            }
+        }
+        changed();
     } else if let Some(setting_key) = key.strip_prefix("switch.setting.") {
         for entry in array(&plugin, "switches")
             .iter()
@@ -1895,7 +1924,10 @@ pub fn action(route: &str, key: &str, changed: Changed) -> Option<String> {
         }
         "switch.developer-mode" => {
             toggle("developer-mode");
-            for plugin in plugins().iter().filter(|plugin| flag(plugin, "enabled") && !flag(plugin, "signed")) {
+            for plugin in plugins()
+                .iter()
+                .filter(|plugin| flag(plugin, "enabled") && (!flag(plugin, "signed") || flag(plugin, "wantsFullAccess")))
+            {
                 set_enabled(&string(plugin, "id"), true);
             }
             return None;

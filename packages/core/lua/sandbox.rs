@@ -14,6 +14,7 @@ pub struct Sandbox {
     budget_slices: c_int,
     slice_instructions: c_int,
     remaining: c_int,
+    depth: c_int,
 }
 
 unsafe extern "C" fn allocate(user: *mut c_void, pointer: *mut c_void, old: usize, size: usize) -> *mut c_void {
@@ -118,14 +119,63 @@ impl Sandbox {
         if self.state.is_null() {
             return Some(b"out of memory".to_vec());
         }
-        self.remaining = self.budget_slices;
-        let status = unsafe {
-            lua::lua_sethook(self.state, Some(spend_budget), lua::MASKCOUNT, self.slice_instructions);
-            let status = lua::pcall(self.state, arguments, results);
-            lua::lua_sethook(self.state, None, 0, 0);
-            status
-        };
+        // A call can start inside another one (a native hook firing while the
+        // plugin's own code runs). The inner call shares the outer budget and
+        // leaves the instruction hook in place for the outer call to finish.
+        let outermost = self.depth == 0;
+        if outermost {
+            self.remaining = self.budget_slices;
+            unsafe { lua::lua_sethook(self.state, Some(spend_budget), lua::MASKCOUNT, self.slice_instructions) };
+        }
+        self.depth += 1;
+        let status = unsafe { lua::pcall(self.state, arguments, results) };
+        self.depth -= 1;
+        if outermost {
+            unsafe { lua::lua_sethook(self.state, None, 0, 0) };
+        }
         (status != lua::OK).then(|| unsafe { self.pop_error() })
+    }
+}
+
+unsafe extern "C" fn load_text(state: *mut LuaState) -> c_int {
+    let Some(source) = (unsafe { lua::to_bytes(state, 1) }).map(<[u8]>::to_vec) else {
+        unsafe {
+            lua::lua_pushnil(state);
+            lua::push_str(state, "load: expected a string of Lua source");
+        }
+        return 2;
+    };
+    let name = unsafe { lua::to_bytes(state, 2) }.map_or_else(
+        || b"=load".to_vec(),
+        |name| {
+            let mut chunk = b"=".to_vec();
+            chunk.extend_from_slice(name);
+            chunk
+        },
+    );
+    let name = CString::new(name).unwrap_or_default();
+    let status = unsafe { lua::luaL_loadbufferx(state, source.as_ptr().cast(), source.len(), name.as_ptr(), c"t".as_ptr()) };
+    if status == lua::OK {
+        1
+    } else {
+        unsafe {
+            lua::lua_pushnil(state);
+            lua::insert(state, -2);
+        }
+        2
+    }
+}
+
+/// Gives a sandbox back `load`, for source text only (never bytecode), so a
+/// plugin with full app access can compile code it builds or downloads.
+pub unsafe fn allow_text_load(sandbox: *mut Sandbox) {
+    let Some(sandbox) = (unsafe { sandbox.as_mut() }) else { return };
+    if sandbox.state.is_null() {
+        return;
+    }
+    unsafe {
+        lua::lua_pushcclosure(sandbox.state, load_text, 0);
+        lua::lua_setglobal(sandbox.state, c"load".as_ptr());
     }
 }
 
@@ -148,6 +198,7 @@ pub extern "C" fn astral_lua_sandbox_new(memory: usize, budget_slices: c_int, sl
         budget_slices,
         slice_instructions,
         remaining: 0,
+        depth: 0,
     }));
     unsafe {
         let state = lua::lua_newstate(allocate, sandbox.cast());

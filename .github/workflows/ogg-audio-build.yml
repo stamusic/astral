@@ -55,8 +55,10 @@ jobs:
           astral prepare-ios --directory "$RUNNER_TEMP/ios-toolchain"
           echo "IOS_TOOLCHAIN=$RUNNER_TEMP/ios-toolchain" >> "$GITHUB_ENV"
 
-      - name: Test the OGG converter
-        run: cargo test -q -p astral-core --test core ogg_audio
+      - name: Test the OGG converter and the Objective-C bridge
+        run: |
+          cargo test -q -p astral-core --test core ogg_audio
+          cargo test -q -p astral-core --test core objc
 
       - name: Build the tweak
         run: astral build-deb

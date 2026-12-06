@@ -41,6 +41,7 @@ mod media_save;
 mod message_identifiers;
 mod metrickit;
 mod network_policy;
+mod objc_bridge;
 #[cfg(feature = "audio")]
 mod ogg_audio;
 mod pattern_locate;
