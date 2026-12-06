@@ -12,6 +12,9 @@ use crate::support::bridge::{AstralRustString, optional, text};
 use crate::support::host_callback::{AstralCallback, Changed, Reply, adopt_changed};
 use crate::support::translations::{tr, tr_with};
 
+/// Longest theme text the import prompt accepts, for pasted JSON.
+const IMPORT_THEME_LIMIT: usize = 512 * 1024;
+
 const PLUGIN_ROUTE: &str = "plugin:";
 const PLUGIN_SETTINGS_ROUTE: &str = "plugin-settings:";
 const PLUGIN_COLOR_ROUTE: &str = "plugin-color:";
@@ -1861,7 +1864,26 @@ pub fn action(route: &str, key: &str, changed: Changed) -> Option<String> {
     }
     match key {
         "import-unbound-theme" => {
-            host_with("importUnboundTheme", &json!([]), changed);
+            if capable("editText") {
+                host_reply(
+                    "editText",
+                    &json!([tr("ASTRAL_IMPORT_THEME_PROMPT"), "", IMPORT_THEME_LIMIT]),
+                    Arc::new(move |edited: Option<String>| {
+                        let Some(source) = edited.filter(|source| !source.trim().is_empty()) else {
+                            return;
+                        };
+                        // Downloading and converting can take a moment; keep it off the caller.
+                        std::thread::spawn(move || match crate::app::import_theme(&source) {
+                            Ok(name) => {
+                                host("notify", &json!([tr_with("ASTRAL_THEME_IMPORTED", &[("name", name)]), ""]));
+                            }
+                            Err(error) => {
+                                host("notify", &json!([tr("ASTRAL_THEME_IMPORT_FAILED"), error]));
+                            }
+                        });
+                    }),
+                );
+            }
             return None;
         }
         "export-backup" => return simple("exportBackup", &json!([])),
